@@ -199,10 +199,11 @@ Decisions worth keeping (`Support\LocationSource`):
 
 Reports are addressed by their public `code` (`LB-2026-08-0412`), never by id. Sequential ids in a URL invite guessing at other people's reports.
 
-#### `GET /api/v1/staff/aspirations/opd/employees` (needs `aspirations.verifier.manage`)
+#### `GET /api/v1/staff/aspirations/opd/employees` (any signed-in employee)
 
-Employees of the caller's own OPD according to the registry SIMAS directory, so an OPD admin can pick whom to propose (Ajukan Petugas Baru) instead of typing a NIP from memory. Fields: `nip`, `name`, `jabatan`, `jenis_jabatan`, `is_struktural`, `unit`, `officer_role` (already an officer), `pending_role` (already proposed), `synced_at`. `?q=` searches name, NIP, jabatan, unit; 25 per page, structural posts first.
+Employees of the caller's own OPD according to the registry SIMAS directory. Every signed-in employee gets `nip`, `name`, `jabatan`, `jenis_jabatan`, `is_struktural`, `unit`, `synced_at`. An OPD admin (`aspirations.verifier.manage`) also gets `officer_role` (already an officer) and `pending_role` (already proposed), so they can pick whom to propose (Ajukan Petugas Baru) instead of typing a NIP from memory. `?q=` searches name, NIP, jabatan, unit; 25 per page, structural posts first.
 
+- **Open to every employee since 30 November 2026** (decision of the owner), not only OPD admins: the panel shows colleagues of the same OPD. Officer and proposal status stay admin-only, because only the admin proposes.
 - **Own OPD only, fail-closed**: `MembershipResolver::opdIdFor()`; no membership means an empty list with `reason: not_linked_to_opd`.
 - **Pending is checked across all OPDs**, because `MembershipRequestService::submit` rejects a NIP pending anywhere.
 - **Jabatan helps choose, it does not decide.** Approval stays with the Registry admin, and the directory is still filling up, so people missing from it can still be proposed by typing their NIP.

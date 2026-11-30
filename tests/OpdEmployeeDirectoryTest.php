@@ -80,4 +80,16 @@ class OpdEmployeeDirectoryTest extends TestCase
         $this->assertFalse(StaffOpdEmployeeController::isStruktural('Jabatan Fungsional'));
         $this->assertFalse(StaffOpdEmployeeController::isStruktural(null));
     }
+
+    /** Pegawai yang bukan admin: siapa dan di mana saja, tanpa status petugas maupun pengajuan. */
+    public function test_pegawai_biasa_hanya_mendapat_kolom_dasar(): void
+    {
+        $out = StaffOpdEmployeeController::presentBasic($this->profile());
+
+        $this->assertSame(['nip', 'name', 'jabatan', 'jenis_jabatan', 'is_struktural', 'unit', 'synced_at'], array_keys($out));
+        $this->assertTrue($out['is_struktural']);
+        $this->assertArrayNotHasKey('officer_role', $out);
+        $this->assertArrayNotHasKey('pending_role', $out);
+        $this->assertArrayNotHasKey('error', $out);
+    }
 }

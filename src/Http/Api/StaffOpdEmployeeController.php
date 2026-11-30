@@ -11,18 +11,24 @@ use Nawasara\Registry\Services\MembershipRequestService;
 use Nawasara\Registry\Support\MembershipResolver;
 
 /**
- * GET /api/v1/staff/aspirations/opd/employees: pegawai OPD admin menurut SIMAS.
+ * GET /api/v1/staff/aspirations/opd/employees: pegawai OPD pemanggil menurut SIMAS.
  *
  * Supaya admin OPD dapat MEMILIH siapa yang diajukan (terutama Kabid), bukan
- * mengetik NIP dari ingatan. Sumbernya direktori SIMAS registry
- * (SimasDirectory), yang memuat seluruh ASN, bukan hanya pemilik akun.
+ * mengetik NIP dari ingatan, dan sejak 30 November 2026 supaya setiap pegawai
+ * yang login ke panel GO dapat melihat rekan satu OPD-nya. Sumbernya direktori
+ * SIMAS registry (SimasDirectory), yang memuat seluruh ASN, bukan hanya
+ * pemilik akun.
  *
  * Tiga batas:
  *   - **OPD pemanggil saja**, dari MembershipResolver, fail-closed: tanpa
- *     keanggotaan, daftar kosong. Admin Dinas PU tidak melihat pegawai Dinas
- *     Kesehatan. Digerbang juga izin `aspirations.verifier.manage` di rute.
- *   - **Daftar-izin kolom**: NIP, nama, jabatan, unit. Tidak ada NIK, email,
- *     atau nomor telepon; NIP memang dibutuhkan untuk pengajuan.
+ *     keanggotaan, daftar kosong. Pegawai Dinas PU tidak melihat pegawai Dinas
+ *     Kesehatan. Rute terbuka untuk semua pegawai yang login (`api.staff`);
+ *     status petugas dan pengajuan hanya keluar untuk pemegang
+ *     `aspirations.verifier.manage`, karena hanya dia yang mengajukan.
+ *   - **Daftar-izin kolom**: NIP, nama, jabatan, jenis jabatan, unit, waktu
+ *     sinkron (presentBasic); admin juga status petugas dan pengajuan
+ *     (present). Tidak ada NIK, email, atau nomor telepon; NIP memang
+ *     dibutuhkan untuk pengajuan.
  *   - **Jabatan hanya bantuan memilih.** Yang memutuskan tetap admin Registry
  *     saat menyetujui; direktori SIMAS belum lengkap untuk semua ASN, jadi
  *     pegawai yang tidak muncul tetap dapat diajukan manual dengan NIP.
@@ -49,6 +55,7 @@ class StaffOpdEmployeeController
         ]);
 
         $q = trim((string) ($data['q'] ?? ''));
+        $canManage = (bool) $request->user()?->can('aspirations.verifier.manage');
 
         $page = SimasProfile::query()
             ->where('simas_opd_id', $opdId)
@@ -66,6 +73,18 @@ class StaffOpdEmployeeController
             ->orderByRaw("CASE WHEN jenis_jabatan LIKE '%truktural%' THEN 0 ELSE 1 END")
             ->orderBy('nama')
             ->paginate(self::PER_PAGE);
+
+        if (! $canManage) {
+            return response()->json([
+                'data' => collect($page->items())->map(fn (SimasProfile $p) => static::presentBasic($p))->all(),
+                'meta' => [
+                    'opd' => Opd::whereKey($opdId)->value('name'),
+                    'current_page' => $page->currentPage(),
+                    'last_page' => $page->lastPage(),
+                    'total' => $page->total(),
+                ],
+            ]);
+        }
 
         $nips = collect($page->items())->pluck('nip')->all();
         $officerRoles = $this->officerRolesFor($nips);
@@ -101,6 +120,30 @@ class StaffOpdEmployeeController
      */
     public static function present(SimasProfile $p, ?string $officerRole, ?string $pendingRole, array $labels): array
     {
+        $basic = static::presentBasic($p);
+        // Dilepas lalu ditambah lagi di akhir: `+` mempertahankan urutan sisi
+        // kiri, dan panel mengharapkan synced_at sebagai kolom terakhir.
+        unset($basic['synced_at']);
+
+        return $basic + [
+            // Sudah petugas GO? Maka tidak perlu diajukan lagi.
+            'officer_role' => $officerRole,
+            'officer_role_label' => $officerRole ? ($labels[$officerRole] ?? $officerRole) : null,
+            // Sudah diajukan dan menunggu? Supaya tidak diajukan dua kali.
+            'pending_role' => $pendingRole,
+            'pending_role_label' => $pendingRole ? ($labels[$pendingRole] ?? $pendingRole) : null,
+            'synced_at' => $p->synced_at?->toIso8601String(),
+        ];
+    }
+
+    /**
+     * Satu baris untuk pegawai yang bukan admin OPD, juga DAFTAR-IZIN: siapa
+     * dan di mana, tanpa status petugas maupun pengajuan.
+     *
+     * @return array<string, mixed>
+     */
+    public static function presentBasic(SimasProfile $p): array
+    {
         return [
             'nip' => $p->nip,
             'name' => $p->nama,
@@ -108,12 +151,6 @@ class StaffOpdEmployeeController
             'jenis_jabatan' => $p->jenis_jabatan,
             'is_struktural' => static::isStruktural($p->jenis_jabatan),
             'unit' => $p->unit,
-            // Sudah petugas GO? Maka tidak perlu diajukan lagi.
-            'officer_role' => $officerRole,
-            'officer_role_label' => $officerRole ? ($labels[$officerRole] ?? $officerRole) : null,
-            // Sudah diajukan dan menunggu? Supaya tidak diajukan dua kali.
-            'pending_role' => $pendingRole,
-            'pending_role_label' => $pendingRole ? ($labels[$pendingRole] ?? $pendingRole) : null,
             'synced_at' => $p->synced_at?->toIso8601String(),
         ];
     }

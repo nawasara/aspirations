@@ -54,10 +54,12 @@ Route::middleware(PermissionMiddleware::using('aspirations.verifier.manage'))->g
     // Ajukan petugas baru — DISETUJUI admin Registry di Nawasara, bukan di sini.
     Route::get('/opd/member-requests', [StaffMemberRequestController::class, 'index'])->name('opd.member-requests.index');
     Route::post('/opd/member-requests', [StaffMemberRequestController::class, 'store'])->name('opd.member-requests.store');
-
-    // Pegawai OPD menurut direktori SIMAS, untuk memilih siapa yang diajukan.
-    Route::get('/opd/employees', StaffOpdEmployeeController::class)->name('opd.employees.index');
 });
+
+// Pegawai OPD pemanggil menurut direktori SIMAS: terbuka untuk semua pegawai
+// yang login (30 November 2026), tetap dibatasi ke OPD-nya oleh
+// MembershipResolver. Status petugas dan pengajuan hanya untuk admin OPD.
+Route::get('/opd/employees', StaffOpdEmployeeController::class)->name('opd.employees.index');
 
 // Ringkasan dashboard — satu permintaan, bukan 30.
 Route::get('/dashboard/summary', StaffDashboardController::class)->name('dashboard.summary');
