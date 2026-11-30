@@ -36,7 +36,7 @@
         "nawasara/citizen": "*",
         "nawasara/keycloak": "*",
         "nawasara/notification": "*",
-        "nawasara/registry": "*",
+        "nawasara/registry": "^0.2.26 || dev-main",
         "nawasara/ui": "*",
         "livewire/livewire": "^3.0"
     },

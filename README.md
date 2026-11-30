@@ -199,14 +199,18 @@ Decisions worth keeping (`Support\LocationSource`):
 
 Reports are addressed by their public `code` (`LB-2026-08-0412`), never by id. Sequential ids in a URL invite guessing at other people's reports.
 
-#### `GET /api/v1/staff/aspirations/opd/employees` (any signed-in employee)
+#### `GET /api/v1/staff/aspirations/opd/employees` (OPD admin)
 
-Employees of the caller's own OPD according to the registry SIMAS directory. Every signed-in employee gets `nip`, `name`, `jabatan`, `jenis_jabatan`, `is_struktural`, `unit`, `synced_at`. An OPD admin (`aspirations.verifier.manage`) also gets `officer_role` (already an officer) and `pending_role` (already proposed), so they can pick whom to propose (Ajukan Petugas Baru) instead of typing a NIP from memory. `?q=` searches name, NIP, jabatan, unit; 25 per page, structural posts first.
+Employees of the caller's own OPD with their Lapor GO status, for an OPD admin (`aspirations.verifier.manage`): `nip`, `name`, `jabatan`, `jenis_jabatan`, `is_struktural`, `unit`, `officer_role` (already an officer), `pending_role` (already proposed), `synced_at`. The admin picks whom to propose (Ajukan Petugas Baru) instead of typing a NIP from memory. `?q=` searches name, NIP, jabatan, unit; 25 per page, structural posts first.
 
-- **Open to every employee since 30 November 2026** (decision of the owner), not only OPD admins: the panel shows colleagues of the same OPD. Officer and proposal status stay admin-only, because only the admin proposes.
+- **The plain colleague list for every employee is in Registry**: `GET /api/v1/staff/registry/opd/employees`. It was opened here in v0.9.20 and closed again in v0.9.21 once it moved. The list itself comes from Registry's `OpdEmployeeDirectory`, so the two cannot drift apart; only the two GO columns are added here.
 - **Own OPD only, fail-closed**: `MembershipResolver::opdIdFor()`; no membership means an empty list with `reason: not_linked_to_opd`.
 - **Pending is checked across all OPDs**, because `MembershipRequestService::submit` rejects a NIP pending anywhere.
 - **Jabatan helps choose, it does not decide.** Approval stays with the Registry admin, and the directory is still filling up, so people missing from it can still be proposed by typing their NIP.
+
+#### `GET /api/v1/staff/aspirations/opds` (deprecated)
+
+Use `GET /api/v1/staff/registry/opds`, which is open to every employee. Kept until the GO panel moves, then removed.
 
 #### `GET /api/v1/staff/aspirations/me` (behind `api.staff.identity`)
 
@@ -216,6 +220,7 @@ Who is signed in to the panel, in one call: `sub`, `nip`, `name`, `email`, `is_p
 - **Menus come from `permissions`, not from token roles.** The panel used to read Keycloak realm roles (`KABID_ROLES`, default `kabid`) while the server checks Spatie roles (`lapor-opd-kabid`). The two could disagree with no error. This endpoint is the server's own answer.
 - **`simas` is information, never a gate.** It comes from the registry's SIMAS directory (or Keycloak attributes when fresher), which is still filling up for all ASN. Access never depends on it, so an incomplete directory cannot hold a report up. Only `ok` data is shown.
 - **Allow-list, own data only.** `StaffMeController::present()` names every field that leaves; there is no parameter, so no other employee can be read here.
+- **The general part is in Registry too**: `GET /api/v1/staff/registry/me` answers OPD membership and SIMAS data for panels other than Lapor GO. The SIMAS data comes from Registry's `SimasSnapshot` in both.
 
 #### Evidence caption
 

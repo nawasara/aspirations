@@ -8,37 +8,39 @@ use Nawasara\Registry\Models\MembershipRequest;
 use Nawasara\Registry\Models\Opd;
 use Nawasara\Registry\Models\SimasProfile;
 use Nawasara\Registry\Services\MembershipRequestService;
+use Nawasara\Registry\Services\OpdEmployeeDirectory;
 use Nawasara\Registry\Support\MembershipResolver;
 
 /**
- * GET /api/v1/staff/aspirations/opd/employees: pegawai OPD pemanggil menurut SIMAS.
+ * GET /api/v1/staff/aspirations/opd/employees: pegawai OPD pemanggil beserta
+ * status petugas Lapor GO, untuk admin OPD (`aspirations.verifier.manage`).
  *
  * Supaya admin OPD dapat MEMILIH siapa yang diajukan (terutama Kabid), bukan
- * mengetik NIP dari ingatan, dan sejak 30 November 2026 supaya setiap pegawai
- * yang login ke panel GO dapat melihat rekan satu OPD-nya. Sumbernya direktori
- * SIMAS registry (SimasDirectory), yang memuat seluruh ASN, bukan hanya
- * pemilik akun.
+ * mengetik NIP dari ingatan, dan tidak mengajukan orang yang sudah petugas
+ * atau sedang menunggu.
  *
- * Tiga batas:
+ * Daftar pegawainya sendiri milik Registry (OpdEmployeeDirectory): query,
+ * urutan, dan kolom dasarnya sama dengan `GET /staff/registry/opd/employees`,
+ * yang terbuka bagi semua pegawai. Di sini hanya ditambah dua hal khas GO:
+ * peran petugas yang sudah dipegang dan pengajuan yang menunggu.
+ *
+ * Batasnya:
  *   - **OPD pemanggil saja**, dari MembershipResolver, fail-closed: tanpa
- *     keanggotaan, daftar kosong. Pegawai Dinas PU tidak melihat pegawai Dinas
- *     Kesehatan. Rute terbuka untuk semua pegawai yang login (`api.staff`);
- *     status petugas dan pengajuan hanya keluar untuk pemegang
- *     `aspirations.verifier.manage`, karena hanya dia yang mengajukan.
- *   - **Daftar-izin kolom**: NIP, nama, jabatan, jenis jabatan, unit, waktu
- *     sinkron (presentBasic); admin juga status petugas dan pengajuan
- *     (present). Tidak ada NIK, email, atau nomor telepon; NIP memang
- *     dibutuhkan untuk pengajuan.
+ *     keanggotaan, daftar kosong.
+ *   - **Daftar-izin kolom** (present). Tidak ada NIK, email, atau nomor
+ *     telepon; NIP memang dibutuhkan untuk pengajuan.
  *   - **Jabatan hanya bantuan memilih.** Yang memutuskan tetap admin Registry
  *     saat menyetujui; direktori SIMAS belum lengkap untuk semua ASN, jadi
  *     pegawai yang tidak muncul tetap dapat diajukan manual dengan NIP.
+ *
+ * Sempat dibuka untuk semua pegawai di v0.9.20; ditutup lagi di v0.9.21
+ * setelah daftar biasanya pindah ke Registry.
  */
 class StaffOpdEmployeeController
 {
-    private const PER_PAGE = 25;
-
     public function __construct(
         protected MembershipResolver $memberships,
+        protected OpdEmployeeDirectory $directory,
     ) {}
 
     public function __invoke(Request $request): JsonResponse
@@ -54,37 +56,7 @@ class StaffOpdEmployeeController
             'page' => ['nullable', 'integer', 'min:1'],
         ]);
 
-        $q = trim((string) ($data['q'] ?? ''));
-        $canManage = (bool) $request->user()?->can('aspirations.verifier.manage');
-
-        $page = SimasProfile::query()
-            ->where('simas_opd_id', $opdId)
-            ->where('status', SimasProfile::STATUS_OK)
-            ->when($q !== '', function ($query) use ($q) {
-                // % dan _ dari ketikan dicocokkan apa adanya, bukan sebagai pola.
-                $term = '%'.addcslashes($q, '%_\\').'%';
-                $query->where(fn ($w) => $w->where('nama', 'like', $term)
-                    ->orWhere('nip', 'like', $term)
-                    ->orWhere('nama_jabatan', 'like', $term)
-                    ->orWhere('unit', 'like', $term));
-            })
-            // Jabatan struktural (Kabid, Kasi, Sekretaris) di atas: merekalah
-            // yang paling sering dicari saat menunjuk pemeriksa.
-            ->orderByRaw("CASE WHEN jenis_jabatan LIKE '%truktural%' THEN 0 ELSE 1 END")
-            ->orderBy('nama')
-            ->paginate(self::PER_PAGE);
-
-        if (! $canManage) {
-            return response()->json([
-                'data' => collect($page->items())->map(fn (SimasProfile $p) => static::presentBasic($p))->all(),
-                'meta' => [
-                    'opd' => Opd::whereKey($opdId)->value('name'),
-                    'current_page' => $page->currentPage(),
-                    'last_page' => $page->lastPage(),
-                    'total' => $page->total(),
-                ],
-            ]);
-        }
+        $page = $this->directory->paginate($opdId, (string) ($data['q'] ?? ''));
 
         $nips = collect($page->items())->pluck('nip')->all();
         $officerRoles = $this->officerRolesFor($nips);
@@ -136,29 +108,15 @@ class StaffOpdEmployeeController
         ];
     }
 
-    /**
-     * Satu baris untuk pegawai yang bukan admin OPD, juga DAFTAR-IZIN: siapa
-     * dan di mana, tanpa status petugas maupun pengajuan.
-     *
-     * @return array<string, mixed>
-     */
+    /** Kolom dasar dari Registry: siapa dan di mana. */
     public static function presentBasic(SimasProfile $p): array
     {
-        return [
-            'nip' => $p->nip,
-            'name' => $p->nama,
-            'jabatan' => $p->nama_jabatan,
-            'jenis_jabatan' => $p->jenis_jabatan,
-            'is_struktural' => static::isStruktural($p->jenis_jabatan),
-            'unit' => $p->unit,
-            'synced_at' => $p->synced_at?->toIso8601String(),
-        ];
+        return OpdEmployeeDirectory::present($p);
     }
 
-    /** SIMAS menulis "Jabatan Struktural", "STRUKTURAL", dst.; tidak seragam. */
     public static function isStruktural(?string $jenisJabatan): bool
     {
-        return $jenisJabatan !== null && stripos($jenisJabatan, 'struktural') !== false;
+        return OpdEmployeeDirectory::isStruktural($jenisJabatan);
     }
 
     /**

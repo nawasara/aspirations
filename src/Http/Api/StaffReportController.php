@@ -147,6 +147,10 @@ class StaffReportController extends Controller
      *
      * Endpoint registry `/opd` memakai token aplikasi, bukan token staf
      * Keycloak yang dibawa panel, jadi daftar ini disediakan di jalur staf.
+     *
+     * @deprecated 30 November 2026: pakai `GET /staff/registry/opds`, yang
+     *   terbuka bagi semua pegawai. Dipertahankan sampai panel GO pindah,
+     *   lalu dihapus.
      */
     public function opds(Request $request): JsonResponse
     {

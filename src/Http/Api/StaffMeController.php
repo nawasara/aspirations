@@ -5,10 +5,8 @@ namespace Nawasara\Aspirations\Http\Api;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Nawasara\Aspirations\Models\Report;
-use Nawasara\Keycloak\Models\KeycloakUser;
 use Nawasara\Registry\Models\Opd;
-use Nawasara\Registry\Models\SimasProfile;
-use Nawasara\Registry\Services\SsoLoginImporter;
+use Nawasara\Registry\Services\SimasSnapshot;
 use Nawasara\Registry\Support\MembershipResolver;
 
 /**
@@ -33,6 +31,10 @@ use Nawasara\Registry\Support\MembershipResolver;
  *
  * Seluruh isi milik pemanggil sendiri: tidak ada parameter, jadi tidak ada
  * pegawai lain yang dapat dibaca lewat sini.
+ *
+ * Bagian umumnya (OPD keanggotaan, data SIMAS) juga dijawab Registry di
+ * `GET /staff/registry/me`, untuk panel selain Lapor GO. Yang khas GO tetap
+ * di sini: izin `aspirations.*`, `is_petugas`, `is_verifier`, dan lingkup.
  */
 class StaffMeController
 {
@@ -41,6 +43,7 @@ class StaffMeController
 
     public function __construct(
         protected MembershipResolver $memberships,
+        protected SimasSnapshot $simas,
     ) {}
 
     public function __invoke(Request $request): JsonResponse
@@ -132,66 +135,18 @@ class StaffMeController
      */
     public static function nipFrom(array $claims): ?string
     {
-        foreach ([$claims['preferred_username'] ?? null, $claims['nip'] ?? null] as $candidate) {
-            if (is_string($candidate) && preg_match('/^\d{18}$/', $candidate) === 1) {
-                return $candidate;
-            }
-        }
-
-        return null;
+        return SimasSnapshot::nipFromClaims($claims);
     }
 
     /**
-     * Data SIMAS terbaru untuk NIP ini: direktori, atau atribut Keycloak bila
-     * lebih baru. Keduanya dibandingkan karena pegawai yang BARU login sudah
-     * punya data segar di Keycloak, sementara direktori baru menyalinnya tiap
-     * jam. Hanya status `ok` yang ditampilkan.
+     * Data SIMAS terbaru untuk NIP ini (direktori atau atribut Keycloak, mana
+     * yang lebih baru). Logikanya milik Registry dan dipakai juga oleh
+     * `GET /staff/registry/me`.
      *
      * @return array<string, mixed>|null
      */
     protected function simasFor(string $nip, string $sub): ?array
     {
-        $profile = SimasProfile::where('nip', $nip)->where('status', SimasProfile::STATUS_OK)->first();
-
-        $fromProfile = $profile ? [
-            'nama' => $profile->nama,
-            'nama_jabatan' => $profile->nama_jabatan,
-            'jenis_jabatan' => $profile->jenis_jabatan,
-            'jenis_kepegawaian' => $profile->jenis_kepegawaian,
-            'skpd' => $profile->skpd,
-            'unit' => $profile->unit,
-            'synced_at' => $profile->synced_at?->toIso8601String(),
-            '_at' => $profile->synced_at,
-        ] : null;
-
-        $kcUser = $sub !== '' ? KeycloakUser::where('user_id', $sub)->first() : null;
-        $fromKeycloak = null;
-
-        if ($kcUser && $kcUser->attributeValue('simas_status') === 'ok') {
-            $at = SsoLoginImporter::parseTime($kcUser->attributeValue('simas_synced_at'));
-            $fromKeycloak = [
-                'nama' => $kcUser->attributeValue('simas_nama'),
-                'nama_jabatan' => $kcUser->attributeValue('simas_jabatan'),
-                'jenis_jabatan' => $kcUser->attributeValue('simas_jenis_jabatan'),
-                'jenis_kepegawaian' => $kcUser->attributeValue('simas_jenis_kepegawaian'),
-                'skpd' => $kcUser->attributeValue('simas_skpd'),
-                'unit' => $kcUser->attributeValue('simas_unit'),
-                'synced_at' => $at?->toIso8601String(),
-                '_at' => $at,
-            ];
-        }
-
-        $pick = match (true) {
-            $fromProfile === null => $fromKeycloak,
-            $fromKeycloak === null => $fromProfile,
-            default => ($fromKeycloak['_at'] && (! $fromProfile['_at'] || $fromKeycloak['_at']->gt($fromProfile['_at'])))
-                ? $fromKeycloak : $fromProfile,
-        };
-
-        if ($pick !== null) {
-            unset($pick['_at']);
-        }
-
-        return $pick;
+        return $this->simas->forNip($nip, $sub);
     }
 }
