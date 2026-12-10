@@ -186,16 +186,58 @@ class StaffReportController extends Controller
     {
         $this->authorize('aspirations.report.respond');
 
-        $data = $request->validate([
-            'verifier_id' => ['required', 'integer', 'exists:users,id'],
+        $data = $request->validate(self::submitRules());
+
+        // Pemeriksa dicari DI DALAM run(), sesudah laporannya ditemukan: kode
+        // laporan yang salah atau milik OPD lain tetap dijawab 404, dan endpoint
+        // ini tidak dapat dipakai menanyakan NIP mana yang punya akun.
+        return $this->run($code, function (Report $r) use ($request, $data) {
+            $model = config('auth.providers.users.model');
+
+            // Username realm pegawai ADALAH NIP (lihat StaffMeController::nipFrom),
+            // jadi NIP dari direktori SIMAS cukup untuk menemukan akunnya.
+            $verifier = isset($data['verifier_id'])
+                ? $model::find($data['verifier_id'])
+                : $model::where('username', $data['verifier_nip'])->first();
+
+            // Pegawai SIMAS yang belum pernah masuk Nawasara tidak punya baris
+            // `users`, dan karenanya juga belum dapat memegang peran Kabid.
+            if (! $verifier) {
+                throw new WorkflowException(
+                    'Pegawai ini belum terdaftar sebagai pemeriksa di Nawasara. Minta admin OPD menunjuknya sebagai Kabid, atau pilih pemeriksa lain.'
+                );
+            }
+
+            return $this->workflow->submitForVerification($r, $request->user(), $verifier, $data['body']);
+        });
+    }
+
+    /**
+     * Aturan penyerahan ke Kabid.
+     *
+     * Pemeriksa boleh ditunjuk lewat `verifier_id` (users.id) atau
+     * `verifier_nip`. Panel GO memilih Kabid dari direktori SIMAS, yang hanya
+     * memberi NIP; sebelum aturan ini, NIP itu dibuang Laravel tanpa galat dan
+     * panel menebak ID-nya lewat pencarian nama. Bila keduanya dikirim,
+     * `verifier_id` yang dipakai.
+     *
+     * NIP wajib tepat 18 digit: ia dicocokkan persis, dan aturan ini menutup
+     * jalan bagi `%` atau nilai parsial.
+     *
+     * Dipisah supaya dapat diuji tanpa basis data.
+     *
+     * @return array<string, array<int, string>>
+     */
+    public static function submitRules(): array
+    {
+        return [
+            'verifier_id' => ['required_without:verifier_nip', 'nullable', 'integer', 'exists:users,id'],
+            // `exclude_with`: bila verifier_id ada, NIP diabaikan sepenuhnya,
+            // termasuk validasinya; NIP yang cacat tidak boleh menggagalkan ID
+            // yang sah.
+            'verifier_nip' => ['exclude_with:verifier_id', 'nullable', 'string', 'regex:/^\d{18}\z/'],
             'body' => ['required', 'string', 'max:2000'],
-        ]);
-
-        $model = config('auth.providers.users.model');
-        $verifier = $model::find($data['verifier_id']);
-
-        return $this->run($code, fn (Report $r) => $this->workflow
-            ->submitForVerification($r, $request->user(), $verifier, $data['body']));
+        ];
     }
 
     /** Kabid menyetujui — laporan selesai. */
@@ -237,20 +279,25 @@ class StaffReportController extends Controller
             return $this->notFound();
         }
 
-        // Ditempelkan ke tanggapan TERAKHIR petugas ini, supaya fotonya muncul
-        // di langkah linimasa yang benar — bukan menggantung tanpa konteks.
-        $response = Response::where('report_id', $report->id)
-            ->where('user_id', $request->user()->getAuthIdentifier())
-            ->latest('id')
-            ->first();
-
-        // Tanpa tanggapan, storeEvidencePhoto() menerima null dan melempar
-        // TypeError: petugas melihat galat 500 tanpa tahu sebabnya.
-        if (! $response) {
+        // Kabid memeriksa foto saat laporan diserahkan. Foto yang ditambahkan
+        // sesudahnya, termasuk setelah laporan disetujui, tidak pernah ia lihat.
+        if (! self::acceptsEvidence((string) $report->status)) {
             return response()->json([
-                'error' => ['code' => 'response_required', 'message' => 'Tulis tanggapan lebih dulu, lalu lampirkan foto buktinya.'],
+                'error' => [
+                    'code' => 'evidence_closed',
+                    'message' => 'Foto bukti hanya dapat diunggah selama laporan sedang ditangani.',
+                ],
             ], 422);
         }
+
+        // BUG-010: dulu jangkarnya HARUS tanggapan pengunggah sendiri, dan
+        // laporan yang dimulai orang lain (mis. admin OPD) ditolak 422
+        // `response_required`. Jangkar hanya menentukan letak foto di linimasa;
+        // kolomnya nullable, jadi ketiadaan jangkar bukan alasan menolak foto.
+        $response = self::evidenceAnchor(
+            Response::where('report_id', $report->id)->public()->latest('id')->get(),
+            (int) $request->user()->getAuthIdentifier(),
+        );
 
         try {
             $this->photos->storeEvidencePhoto(
@@ -269,6 +316,46 @@ class StaffReportController extends Controller
         $report->load(['category', 'opd', 'attachments']);
 
         return (new StaffReportResource($report))->response();
+    }
+
+    /**
+     * Bolehkah foto bukti diunggah pada laporan berstatus ini?
+     *
+     * Hanya selama ditangani: itulah satu-satunya status yang dapat diserahkan
+     * ke Kabid. Laporan yang dikembalikan Kabid kembali ke `in_progress`,
+     * sehingga petugas tetap dapat menambah foto setelah ditolak.
+     */
+    public static function acceptsEvidence(string $status): bool
+    {
+        return $status === Report::STATUS_IN_PROGRESS;
+    }
+
+    /**
+     * Tanggapan tempat foto bukti ditempelkan.
+     *
+     * Urutannya: tanggapan publik terakhir pengunggah, lalu tanggapan publik
+     * terakhir siapa pun, lalu tidak ada (null). Catatan internal dilewati,
+     * karena foto yang menempel di sana tidak tampil di linimasa warga.
+     *
+     * @param  iterable<Response>  $latestFirst  tanggapan laporan, terbaru dulu
+     */
+    public static function evidenceAnchor(iterable $latestFirst, int $actorId): ?Response
+    {
+        $fallback = null;
+
+        foreach ($latestFirst as $response) {
+            if ($response->is_internal) {
+                continue;
+            }
+
+            if ((int) $response->user_id === $actorId) {
+                return $response;
+            }
+
+            $fallback ??= $response;
+        }
+
+        return $fallback;
     }
 
     /**

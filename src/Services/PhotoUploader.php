@@ -85,7 +85,9 @@ class PhotoUploader
      */
     public function storeEvidencePhoto(
         Report $report,
-        Response $response,
+        // Null bila laporan belum punya tanggapan publik sama sekali (BUG-010);
+        // fotonya tetap tersimpan, hanya tidak menempel ke langkah linimasa.
+        ?Response $response,
         UploadedFile $file,
         string $source = 'unknown',
         ?string $caption = null,
