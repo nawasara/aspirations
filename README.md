@@ -206,7 +206,17 @@ Employees of the caller's own OPD with their Lapor GO status, for an OPD admin (
 - **The plain colleague list for every employee is in Registry**: `GET /api/v1/staff/registry/opd/employees`. It was opened here in v0.9.20 and closed again in v0.9.21 once it moved. The list itself comes from Registry's `OpdEmployeeDirectory`, so the two cannot drift apart; only the two GO columns are added here.
 - **Own OPD only, fail-closed**: `MembershipResolver::opdIdFor()`; no membership means an empty list with `reason: not_linked_to_opd`.
 - **Pending is checked across all OPDs**, because `MembershipRequestService::submit` rejects a NIP pending anywhere.
-- **Jabatan helps choose, it does not decide.** Approval stays with the Registry admin, and the directory is still filling up, so people missing from it can still be proposed by typing their NIP.
+- **Jabatan helps choose, it does not decide.** Approval stays with the Registry admin, and the directory is still filling up, so people missing from it can still be proposed by typing their NIP. The exception is the verifier role, which the admin can assign directly by NIP (below).
+
+#### `POST|DELETE /api/v1/staff/aspirations/opd/members/{id}/verifier` (OPD admin)
+
+Appoint or revoke a verifier (`lapor-opd-kabid`) in the caller's own OPD. `{id}` is a Nawasara user id **or an 18-digit NIP** (since v0.9.23). Response: `{ id, nip, is_verifier, provisioned }` on assign, `{ id, nip, is_verifier, membership_deactivated }` on revoke.
+
+- **By NIP, the account is created on the spot**: the employee is provisioned from the Keycloak directory, linked to the OPD, and given the role in one transaction, without a Registry approval. Requested by the GO panel team and approved on 15 Dec 2026.
+- **SIMAS decides the OPD, not the admin.** The NIP must be in `SimasProfile` with `simas_opd_id` equal to the admin's OPD, otherwise 404, the same answer as a person who does not exist. SIMAS is checked *before* the Kisara account, so the 422 `no_kisara_account` cannot reveal that a NIP from another OPD exists.
+- **409 `linked_to_other_opd`** when the employee is still a member of another OPD. A transfer stays a Registry decision.
+- **Revoking deactivates the membership only when nothing else needs it**: if the user has no role left besides the SSO default (`guest`). Operators, OPD admins and hibah operators keep theirs, because `ScopedToOpd` reads it. The user row is never deleted, so `verified_by` on old reports and the audit trail keep pointing at the person.
+- The last verifier of an OPD still cannot be revoked (422).
 
 #### `GET /api/v1/staff/aspirations/opds` (deprecated)
 
