@@ -72,6 +72,9 @@ class AspirationsServiceProvider extends ServiceProvider
         $this->registerRateLimiters();
         $this->registerCitizenRoutes();
         $this->registerStaffRoutes();
+        // Scope SEBELUM rutenya: UI token menyaring scope yang tak terdaftar.
+        $this->registerApiScopes();
+        $this->registerApiRoutes();
         $this->registerSchedule();
 
         $this->publishes([
@@ -234,6 +237,48 @@ class AspirationsServiceProvider extends ServiceProvider
             ->name('nawasara-aspirations.staff.')
             ->get('me', Http\Api\StaffMeController::class)
             ->name('me');
+    }
+
+    /**
+     * Scope token aplikasi untuk routes/api.php.
+     *
+     * Guard class_exists, bukan dependency composer: paket ini tetap jalan
+     * tanpa nawasara/api, hanya endpoint tokennya yang absen.
+     */
+    public function registerApiScopes(): void
+    {
+        if (! class_exists(\Nawasara\Api\Support\ScopeRegistry::class)) {
+            return;
+        }
+
+        $registry = $this->app->make(\Nawasara\Api\Support\ScopeRegistry::class);
+
+        $registry->register(
+            'aspirations.opd-admin.read',
+            'Admin OPD Lapor GO: daftar OPD beserta adminnya, dan data pegawai SIMAS per NIP di satu OPD. '
+            .'Hanya NIP, nama, dan jabatan. Read-only.',
+        );
+
+        $registry->register(
+            'aspirations.opd-admin.write',
+            'Mengangkat dan mencabut admin OPD Lapor GO (peran lapor-opd-admin) per NIP. '
+            .'Hanya pegawai yang menurut SIMAS bekerja di OPD itu. Pasangi IP allow-list pada token ini.',
+        );
+    }
+
+    /**
+     * Mount routes/api.php di /api/v1/aspirations, di belakang token aplikasi.
+     */
+    public function registerApiRoutes(): void
+    {
+        if (! class_exists(\Nawasara\Api\ApiServiceProvider::class)) {
+            return;
+        }
+
+        Route::prefix((string) config('nawasara-api.route.prefix', 'api/v1').'/aspirations')
+            ->middleware(['api', 'api.auth', 'api.log'])
+            ->name('nawasara-api.aspirations.')
+            ->group(__DIR__.'/../routes/api.php');
     }
 
     /**

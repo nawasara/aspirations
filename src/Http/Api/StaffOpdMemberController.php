@@ -6,10 +6,8 @@ use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
-use Nawasara\Keycloak\Support\KeycloakUserProvisioner;
-use Nawasara\Registry\Models\Membership;
-use Nawasara\Registry\Models\SimasProfile;
-use Nawasara\Registry\Services\MembershipRequestService;
+use Nawasara\Aspirations\Exceptions\OfficerAssignmentException;
+use Nawasara\Aspirations\Services\OpdOfficerAssignment;
 use Nawasara\Registry\Support\MembershipResolver;
 
 /**
@@ -63,6 +61,7 @@ class StaffOpdMemberController
 
     public function __construct(
         protected MembershipResolver $memberships,
+        protected OpdOfficerAssignment $assignment,
     ) {}
 
     /**
@@ -155,54 +154,16 @@ class StaffOpdMemberController
             return $this->notLinked();
         }
 
-        $diSimas = SimasProfile::query()
-            ->where('nip', $nip)
-            ->where('simas_opd_id', $opdId)
-            ->where('status', SimasProfile::STATUS_OK)
-            ->exists();
-
-        if (! $diSimas) {
-            return $this->notFound();
-        }
-
-        $person = app(MembershipRequestService::class)->findPerson($nip);
-
-        if (! $person) {
-            return response()->json([
-                'error' => 'no_kisara_account',
-                'message' => 'Pegawai ini belum punya Akun Kisara aktif. Minta ia masuk ke Akun Kisara sekali, lalu coba lagi.',
-            ], 422);
-        }
-
-        $result = DB::transaction(function () use ($person, $opdId) {
-            $user = app(KeycloakUserProvisioner::class)->fromSnapshot($person);
-            $provisioned = $user->wasRecentlyCreated;
-
-            $membership = Membership::where('user_id', $user->getKey())->lockForUpdate()->first();
-
-            // Satu akun hanya satu OPD (unik di tabel). Memindahkan pegawai
-            // dari OPD lain adalah mutasi: keputusan admin Registry, tidak
-            // boleh terjadi diam-diam karena SIMAS sudah lebih dulu berubah.
-            if ($membership && (int) $membership->opd_id !== $opdId) {
-                return null;
+        try {
+            $result = $this->assignment->assignByNip($opdId, $nip, self::VERIFIER_ROLE);
+        } catch (OfficerAssignmentException $e) {
+            // NOT_IN_OPD dijawab sama dengan "tidak ada", dengan pesan yang
+            // menyebut OPD pemanggil.
+            if ($e->reason === OfficerAssignmentException::NOT_IN_OPD) {
+                return $this->notFound();
             }
 
-            if (! $membership) {
-                Membership::create(['user_id' => $user->getKey(), 'opd_id' => $opdId, 'aktif' => true]);
-            } elseif (! $membership->aktif) {
-                $membership->update(['aktif' => true]);
-            }
-
-            $user->assignRole(self::VERIFIER_ROLE);
-
-            return ['user' => $user, 'provisioned' => $provisioned];
-        });
-
-        if ($result === null) {
-            return response()->json([
-                'error' => 'linked_to_other_opd',
-                'message' => 'Pegawai ini masih tertaut ke perangkat daerah lain. Pemindahan dilakukan admin Registry.',
-            ], 409);
+            return response()->json(['error' => $e->reason, 'message' => $e->getMessage()], $e->getStatusCode());
         }
 
         $user = $result['user'];
@@ -256,32 +217,9 @@ class StaffOpdMemberController
 
         $opdId = $this->memberships->opdIdFor($request->user());
 
-        $deactivated = DB::transaction(function () use ($target, $opdId) {
-            // DELETE pada orang yang memang bukan pemeriksa tidak boleh
-            // mengeluarkannya dari OPD: yang diminta mencabut peran, bukan
-            // menyingkirkan anggota.
-            if (! $target->hasRole(self::VERIFIER_ROLE)) {
-                return false;
-            }
-
-            $target->removeRole(self::VERIFIER_ROLE);
-
-            $sisa = $target->fresh()->getRoleNames()->all();
-
-            // Keluarkan dari daftar anggota OPD bila pemeriksa adalah
-            // satu-satunya alasannya ada di sini. Dinonaktifkan, BUKAN baris
-            // user dihapus: `verified_by` di laporan lama dan log audit tetap
-            // menunjuk orangnya, dan akses aplikasi lain (asn-portal,
-            // workspace) tidak ikut hilang lewat cascade.
-            if (! static::shouldDeactivateMembership($sisa, static::defaultRole())) {
-                return false;
-            }
-
-            return Membership::where('user_id', $target->getKey())
-                ->where('opd_id', $opdId)
-                ->where('aktif', true)
-                ->update(['aktif' => false]) > 0;
-        });
+        // DELETE pada orang yang memang bukan pemeriksa tidak mengeluarkannya
+        // dari OPD; aturannya di OpdOfficerAssignment::revoke().
+        $deactivated = $this->assignment->revoke($target, $opdId, self::VERIFIER_ROLE);
 
         $this->audit($request, $target, 'Pemeriksa dicabut admin OPD', ['membership_deactivated' => $deactivated]);
 
@@ -324,30 +262,14 @@ class StaffOpdMemberController
     }
 
     /**
-     * Apakah keanggotaan OPD dinonaktifkan setelah peran pemeriksa dicabut.
-     *
-     * Hanya bila TIDAK ada peran lain selain peran bawaan SSO (`guest`).
-     * Orang yang masih operator, admin OPD, atau operator hibah tetap butuh
-     * keanggotaannya: `ScopedToOpd` di paket lain memakainya, dan mencabutnya
-     * membuat datanya terlihat kosong.
+     * Lihat OpdOfficerAssignment::shouldDeactivateMembership(). Tetap di sini
+     * karena uji dan pemanggil lama merujuknya lewat kelas ini.
      *
      * @param  array<int,string>  $remainingRoles
      */
     public static function shouldDeactivateMembership(array $remainingRoles, string $defaultRole): bool
     {
-        return array_values(array_diff($remainingRoles, [$defaultRole])) === [];
-    }
-
-    /** Peran bawaan akun SSO; sama dengan yang dipakai KeycloakUserProvisioner. */
-    protected static function defaultRole(): string
-    {
-        $authMode = '\\Nawasara\\Core\\Auth\\AuthMode';
-
-        if (class_exists($authMode) && method_exists($authMode, 'defaultSsoRole')) {
-            return (string) $authMode::defaultSsoRole();
-        }
-
-        return 'guest';
+        return OpdOfficerAssignment::shouldDeactivateMembership($remainingRoles, $defaultRole);
     }
 
     /** Username akun pegawai adalah NIP (akun dibuat dari direktori Keycloak). */

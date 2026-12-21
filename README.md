@@ -26,6 +26,7 @@ A citizen files a report from their phone. It is dispatched to the responsible d
 | SLA warnings: config-driven window, verifier gets overdue, optional Telegram | ✅ |
 | `incident_address` as its own column (still merged into `description` by the app) | ⏳ |
 | Personal Telegram for officers (`users.telegram_chat_id`) | ⏳ needs a core change |
+| OPD admin management by app token (`/api/v1/aspirations/opds`) | ✅ |
 
 ## Installation
 
@@ -239,6 +240,28 @@ Who is signed in to the panel, in one call: `sub`, `nip`, `name`, `email`, `is_p
 - **500 characters, not `text`.** It is an explanatory sentence ("Pengaspalan selesai 24 Oktober, sepanjang 40 meter"), not a report. A firm limit lets the panel count down instead of rejecting at submit.
 - **It is public on purpose.** A photo of a freshly paved road looks like any road; the officer's sentence is what makes it evidence, and citizens read the timeline. It is treated like the officer's response body, which is also shown as written.
 - Blank or whitespace-only captions are stored as `null`.
+
+### App token (behind `api.auth`, nawasara/api)
+
+Manage the OPD admins of Lapor GO (`lapor-opd-admin`) from another application, for the GO panel's super admin page. The caller is an application holding a Nawasara API token, not a signed-in person.
+
+| Method | Path | Scope | Answers |
+|---|---|---|---|
+| `GET` | `/api/v1/aspirations/opds` | `aspirations.opd-admin.read` | every OPD: `code`, `name`, `admin_count`, `admins[] {nip, name}` |
+| `GET` | `/api/v1/aspirations/opds/{code}` | `aspirations.opd-admin.read` | one OPD, same shape |
+| `GET` | `/api/v1/aspirations/opds/{code}/employees/{nip}` | `aspirations.opd-admin.read` | the employee per SIMAS: `nip`, `name`, `jabatan`, `jenis_jabatan`, `is_struktural`, `unit`, `synced_at`, `has_account`, `is_admin`, `linked_opd_code` |
+| `POST` | `/api/v1/aspirations/opds/{code}/admins/{nip}` | `aspirations.opd-admin.write` | `{nip, name, opd_code, is_admin: true, provisioned}` |
+| `DELETE` | `/api/v1/aspirations/opds/{code}/admins/{nip}` | `aspirations.opd-admin.write` | `{nip, name, opd_code, is_admin: false, membership_deactivated}` |
+
+`{code}` is the Registry OPD code, `{nip}` an 18-digit NIP; anything else does not match the route. Errors are `{error, message}`: `opd_not_found` 404, `not_in_opd` 404, `no_kisara_account` 422, `linked_to_other_opd` 409.
+
+- **Read and write are separate scopes**, so a token that only shows the list cannot appoint anyone. Put an IP allow-list on any token holding `write`.
+- **Only `lapor-opd-admin`**, written as a constant. The token cannot hand out any other role.
+- **Same rules as the OPD admin appointing a verifier**, in one place: `OpdOfficerAssignment`. SIMAS decides the OPD (a NIP from another OPD is 404, the same answer as a NIP that does not exist), the account is provisioned from the Keycloak directory when missing, and someone still linked to another OPD is 409, because a transfer is a Registry decision.
+- **An admin is the role AND an active membership in that OPD.** A role without an active membership gives no scope in `MembershipResolver`, so it is not counted; otherwise the list would show an OPD as having an admin who can do nothing.
+- **POST is idempotent**; appointing someone who is already admin answers the same 200.
+- **Revoking the last admin of an OPD is allowed**, unlike the last verifier: the caller is the central administrator, who can appoint a new one through the same endpoint. Revoking deactivates the membership only when the user has no role left but the SSO default.
+- **The actor is the token.** Every change is logged (`aspirations.opd_admin ...`) and written to the activity log with `api_token_id` and `api_token_name`; `api.log` records the request itself.
 
 ## Status flow
 
