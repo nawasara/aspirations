@@ -162,7 +162,13 @@ class ReportWorkflow
             $report->status = Report::STATUS_DISPATCHED;
             $report->responded_by = null;
             $report->verifier_id = null;
-            $report->save();
+
+            // Penjaga tulis ScopedToOpd menolak anggota OPD yang memindahkan
+            // baris ke OPD lain, padahal itulah gunanya pengalihan. Aman
+            // dilewati untuk satu simpan ini: controller sudah memeriksa izin
+            // `aspirations.report.reassign`, dan laporannya ditemukan lewat
+            // global scope, jadi pasti milik OPD pengalihnya.
+            Report::withoutOpdWriteGuard(fn () => $report->save());
 
             Response::create([
                 'report_id' => $report->id,
