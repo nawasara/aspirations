@@ -27,6 +27,7 @@ A citizen files a report from their phone. It is dispatched to the responsible d
 | `incident_address` as its own column (still merged into `description` by the app) | ⏳ |
 | Personal Telegram for officers (`users.telegram_chat_id`) | ⏳ needs a core change |
 | OPD admin management by app token (`/api/v1/aspirations/opds`) | ✅ |
+| Executive dashboard: overview, monthly, yearly (`/api/v1/staff/aspirations/dashboard/*`) | ✅ |
 
 ## Installation
 
@@ -232,6 +233,31 @@ Who is signed in to the panel, in one call: `sub`, `nip`, `name`, `email`, `is_p
 - **`simas` is information, never a gate.** It comes from the registry's SIMAS directory (or Keycloak attributes when fresher), which is still filling up for all ASN. Access never depends on it, so an incomplete directory cannot hold a report up. Only `ok` data is shown.
 - **Allow-list, own data only.** `StaffMeController::present()` names every field that leaves; there is no parameter, so no other employee can be read here.
 - **The general part is in Registry too**: `GET /api/v1/staff/registry/me` answers OPD membership and SIMAS data for panels other than Lapor GO. The SIMAS data comes from Registry's `SimasSnapshot` in both.
+
+#### Executive dashboard (`GET /api/v1/staff/aspirations/dashboard/{overview,monthly,yearly}`)
+
+Three read-only reports for leadership, answering the "Executive Dashboard API Proposal" (28 Dec 2026) with its definitions corrected to match the SLA rules already in force here.
+
+| Path | Parameter | Content |
+|---|---|---|
+| `overview` | `days` 1 to 90, default 15 | open backlog now: `summary`, `daily`, `category_trend`, `unresolved_by_opd`, `unresolved_by_category`, `oldest_late` (10) |
+| `monthly` | `month` `YYYY-MM`, default this month (WIB) | `summary.current/previous`, `daily`, `sla`, `opd`, `categories`, `villages` |
+| `yearly` | `year`, default this year (WIB) | `summary.current/previous`, `months` (12), `category_by_month`, `opd` |
+
+Statuses are database values (`submitted`, `dispatched`, ...); the panel owns the labels. Rules live in `Services/Dashboard/ExecutiveMetrics`, the counting in `PeriodStats`, `OverviewReport` and `PeriodReport` (pure, tested without a database), the queries in `ExecutiveDashboard`.
+
+Decisions that differ from the proposal, and why:
+
+- **The SLA clock stops at `resolution_submitted_at`, not `verified_at`.** The deadline is the OPD's promise; once it sends the work, its clock stops, and the Kabid's review has its own deadline. Using `verified_at` would mark an OPD late because its reviewer was slow. `avg_resolution_hours` is received to submitted; the review is `avg_verification_hours`, separately. Same rule as `scopeOverdue()`.
+- **Late has two kinds**, exactly as `scopeOverdue()`: not answered past `response_due_at`, or not submitted past `sla_due_at`. Counts come split in `late_by_kind`. When both apply, it is reported as resolution late, and that deadline is used for `days_late` (rounded up).
+- **"Late" in the overview is open backlog only.** Resolved-but-late reports appear as `resolved_late` in the period reports, a separate field, so one word never means two things.
+- **`submitted` is its own status, not "Laporan Masuk".** It is a report not yet forwarded to an OPD (flagged by screening, or a category without an OPD) and its clock is running. Reports without an OPD are grouped under `opd_id: null`, name "Belum diteruskan ke PD", instead of being dropped: that is backlog on the county admin's desk.
+- **`rejected` is counted but kept out of `resolution_rate`.** Rejecting spam or a misaddressed report is not a failure to handle it.
+- **`late_response` sits next to `avg_response_hours`.** The average only sees reports that were answered, so an OPD that never answers would look fast without it.
+- **Received and resolved are counted by different dates.** A report received in November and resolved in December counts as received in November and resolved in December. `rating` is averaged over the reports resolved in the period, because a rating is given after resolution.
+- **Days, months and years are WIB.** The server and the columns are UTC, so grouping happens in PHP after loading 13 columns, not with `CONVERT_TZ` (which needs MySQL's zone tables and cannot be tested without MySQL). This is cheap at thousands of reports a year; at hundreds of thousands, move it to SQL or a summary table. `received_at` and `verified_at` got indexes for these range filters (migration 2026_12_29).
+- **Per-OPD figures use the report's current OPD.** A rerouted report counts at its destination; its SLA clock was never restarted.
+- **No "executive" role.** Access is the staff panel's (`api.staff`) and the data is cut by the `ScopedToOpd` global scope: cross-OPD roles (`admin-kabupaten`, `pengawas-sla`, `inspektorat`, `developer`) see every OPD, an OPD officer sees only their own.
 
 #### Evidence caption
 

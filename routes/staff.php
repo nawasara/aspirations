@@ -2,6 +2,7 @@
 
 use Illuminate\Support\Facades\Route;
 use Nawasara\Aspirations\Http\Api\StaffDashboardController;
+use Nawasara\Aspirations\Http\Api\StaffExecutiveDashboardController;
 use Nawasara\Aspirations\Http\Api\StaffMemberRequestController;
 use Nawasara\Aspirations\Http\Api\StaffOpdEmployeeController;
 use Nawasara\Aspirations\Http\Api\StaffOpdMemberController;
@@ -63,6 +64,12 @@ Route::middleware(PermissionMiddleware::using('aspirations.verifier.manage'))->g
 
 // Ringkasan dashboard — satu permintaan, bukan 30.
 Route::get('/dashboard/summary', StaffDashboardController::class)->name('dashboard.summary');
+
+// Dashboard eksekutif: tiga laporan untuk pimpinan. Cakupan PD tetap diatur
+// global scope, jadi petugas OPD hanya melihat PD-nya sendiri.
+Route::get('/dashboard/overview', [StaffExecutiveDashboardController::class, 'overview'])->name('dashboard.overview');
+Route::get('/dashboard/monthly', [StaffExecutiveDashboardController::class, 'monthly'])->name('dashboard.monthly');
+Route::get('/dashboard/yearly', [StaffExecutiveDashboardController::class, 'yearly'])->name('dashboard.yearly');
 
 // Calon pemeriksa untuk petugas yang sedang masuk.
 //
