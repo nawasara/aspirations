@@ -126,6 +126,47 @@ class PermissionSeeder extends Seeder
                 'aspirations.report.reassign',
                 'aspirations.verifier.manage',
             ],
+
+            // ── Peran lintas-PD (29 Des 2026) ──
+            //
+            // Ketiganya tercantum di Report::privilegedRoles() sejak awal, jadi
+            // pemegangnya melihat laporan SEMUA PD. Tetapi perannya tidak
+            // pernah dibuat, sehingga tidak dapat diberikan kepada siapa pun
+            // dan dashboard eksekutif hanya terbuka bagi `developer`.
+            //
+            // Tidak satu pun diberi `respond` atau `verify`: mereka mengawasi,
+            // bukan mengerjakan laporan PD.
+
+            // Admin Kabupaten: meneruskan laporan yang belum punya PD, menolak
+            // yang bukan aduan, mengalihkan yang salah tujuan, dan mengelola
+            // kategori beserta PD tujuannya.
+            'admin-kabupaten' => [
+                'aspirations.report.view',
+                'aspirations.report.dispatch',
+                'aspirations.report.reject',
+                'aspirations.report.reassign',
+                'aspirations.report.export',
+                'aspirations.dashboard.view',
+                'aspirations.category.view',
+                'aspirations.category.manage',
+            ],
+
+            // Pengawas SLA: membaca saja, untuk rekap kepatuhan lintas PD.
+            'pengawas-sla' => [
+                'aspirations.report.view',
+                'aspirations.report.export',
+                'aspirations.dashboard.view',
+            ],
+
+            // Inspektorat: laporan sensitif (pungli, kelalaian aparatur) harus
+            // dapat diperiksa lintas dinas. Satu-satunya peran yang boleh
+            // membuka identitas pelapor anonim (#10); setiap pembukaan tercatat.
+            'inspektorat' => [
+                'aspirations.report.view',
+                'aspirations.report.export',
+                'aspirations.dashboard.view',
+                'aspirations.report.reveal-identity',
+            ],
         ];
 
         foreach ($roles as $name => $granted) {
